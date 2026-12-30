@@ -1,0 +1,6 @@
+{
+  "name": "RutaFlex",
+  "description": "Plataforma logística de última milla para envíos Flex, e-commerce y particulares con vista Chofer mobile-first y Torre de Control administrativa.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
