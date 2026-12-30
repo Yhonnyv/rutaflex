@@ -186,10 +186,10 @@ export function ShipmentsManager({
       storeId,
       driverId: driverId || null,
       recipientName: recipientName.trim(),
-      recipientPhone: recipientPhone.trim() || '11 5000-0000',
+      recipientPhone: recipientPhone.trim(),
       address: address.trim(),
       locality: locality.trim(),
-      postalCode: postalCode.trim().toUpperCase() || 'C1414',
+      postalCode: postalCode.trim().toUpperCase(),
       shippingType,
       scheduledDate: scheduledDate || getTodayISO(),
     });
@@ -381,9 +381,17 @@ export function ShipmentsManager({
                         </span>
                       </td>
                       <td className="px-3 py-3 max-w-xs">
-                        <p className="truncate font-semibold text-slate-900">{s.address}</p>
+                        <p className="truncate font-semibold text-slate-900">
+                          {s.address || 'Sin dirección cargada'}
+                        </p>
                         <p className="truncate text-xs text-slate-500">
-                          {s.locality} ({s.postalCode}) · {s.recipientName}
+                          {[
+                            s.locality,
+                            s.postalCode ? `(${s.postalCode})` : '',
+                            s.recipientName,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ') || '—'}
                         </p>
                       </td>
                       <td className="px-3 py-3 whitespace-nowrap">
@@ -487,28 +495,47 @@ export function ShipmentsManager({
             <div className="flex-1 space-y-5 overflow-y-auto px-5 py-4">
               {/* Destino y destinatario */}
               <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2">
-                <p className="text-sm font-bold text-slate-900">{detailShipment.address}</p>
-                <p className="text-xs text-slate-600">
-                  {detailShipment.locality} · CP {detailShipment.postalCode}
+                <p className="text-sm font-bold text-slate-900">
+                  {detailShipment.address || 'Sin dirección cargada'}
                 </p>
-                <p className="text-xs text-slate-700">
-                  Destinatario: <strong>{detailShipment.recipientName}</strong> ·{' '}
-                  <span className="font-mono">{detailShipment.recipientPhone}</span>
-                </p>
-                <a
-                  href={buildGoogleMapsUrl(
-                    detailShipment.address,
-                    detailShipment.locality,
-                    detailShipment.postalCode
-                  )}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="mt-1 inline-flex items-center gap-1.5 text-xs font-bold text-indigo-700 hover:text-indigo-900"
-                >
-                  <MapPin className="h-3.5 w-3.5" />
-                  Abrir ubicación en Google Maps
-                  <ExternalLink className="h-3 w-3" />
-                </a>
+                {(detailShipment.locality || detailShipment.postalCode) && (
+                  <p className="text-xs text-slate-600">
+                    {[
+                      detailShipment.locality,
+                      detailShipment.postalCode ? `CP ${detailShipment.postalCode}` : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </p>
+                )}
+                {(detailShipment.recipientName || detailShipment.recipientPhone) && (
+                  <p className="text-xs text-slate-700">
+                    Destinatario:{' '}
+                    <strong>{detailShipment.recipientName || 'Sin nombre'}</strong>
+                    {detailShipment.recipientPhone && (
+                      <>
+                        {' · '}
+                        <span className="font-mono">{detailShipment.recipientPhone}</span>
+                      </>
+                    )}
+                  </p>
+                )}
+                {detailShipment.address && (
+                  <a
+                    href={buildGoogleMapsUrl(
+                      detailShipment.address,
+                      detailShipment.locality,
+                      detailShipment.postalCode
+                    )}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="mt-1 inline-flex items-center gap-1.5 text-xs font-bold text-indigo-700 hover:text-indigo-900"
+                  >
+                    <MapPin className="h-3.5 w-3.5" />
+                    Abrir ubicación en Google Maps
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                )}
               </div>
 
               {/* Reasignación rápida de chofer */}

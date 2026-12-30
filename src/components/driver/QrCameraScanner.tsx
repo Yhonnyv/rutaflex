@@ -14,16 +14,20 @@ import {
   CheckCircle2,
   Flashlight,
   Image as ImageIcon,
+  Sparkles,
   SwitchCamera,
 } from 'lucide-react';
 import { ChangeEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { parseScannedBarcodePayload, playScanFeedback } from '../../utils/formatters';
+import { videoFrameToBase64Jpeg } from '../../utils/labelAiReader';
 
 interface QrCameraScannerProps {
   active: boolean;
   continuous: boolean;
   onDetected: (code: string) => void;
   onClose: () => void;
+  onCaptureLabelFrame?: (frame: { base64: string; mimeType: 'image/jpeg' }) => void;
+  aiDecoding?: boolean;
   statusHint?: string;
 }
 
@@ -141,6 +145,8 @@ export function QrCameraScanner({
   continuous,
   onDetected,
   onClose,
+  onCaptureLabelFrame,
+  aiDecoding = false,
   statusHint,
 }: QrCameraScannerProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -736,22 +742,44 @@ export function QrCameraScanner({
         </div>
       </div>
 
-      {/* Respaldo rápido por foto (útil en iPhone con poca luz o etiquetas muy pequeñas) */}
+      {/* Respaldo rápido por foto + captura directa de etiqueta con IA */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
         <span className="text-[11px] text-slate-600">
-          ¿Etiqueta chica o poca luz en iPhone? Podés leerla directo desde una foto:
+          ¿Querés leer la dirección impresa o el QR desde foto?
         </span>
-        <label className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 whitespace-nowrap">
-          <ImageIcon className="h-3.5 w-3.5 text-indigo-700" />
-          {photoDecoding ? 'Leyendo...' : 'Leer QR desde foto'}
-          <input
-            type="file"
-            accept="image/*"
-            capture="environment"
-            onChange={handleDecodeFromPhoto}
-            className="sr-only"
-          />
-        </label>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {onCaptureLabelFrame && (
+            <button
+              type="button"
+              disabled={aiDecoding || starting}
+              onClick={() => {
+                const v = videoRef.current;
+                if (!v) return;
+                const frame = videoFrameToBase64Jpeg(v);
+                if (frame) {
+                  onCaptureLabelFrame(frame);
+                } else {
+                  setCameraError('Esperá un segundo a que cargue el video antes de capturar la etiqueta.');
+                }
+              }}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-indigo-700 px-2.5 text-xs font-bold text-white hover:bg-indigo-800 disabled:opacity-50 whitespace-nowrap"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              {aiDecoding ? 'Leyendo etiqueta...' : 'Capturar etiqueta (IA)'}
+            </button>
+          )}
+          <label className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 whitespace-nowrap">
+            <ImageIcon className="h-3.5 w-3.5 text-indigo-700" />
+            {photoDecoding ? 'Leyendo...' : 'Leer QR desde foto'}
+            <input
+              type="file"
+              accept="image/*"
+              capture="environment"
+              onChange={handleDecodeFromPhoto}
+              className="sr-only"
+            />
+          </label>
+        </div>
       </div>
 
       {cameraError && (

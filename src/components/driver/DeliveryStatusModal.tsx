@@ -138,11 +138,14 @@ export function DeliveryStatusModal({
     onClose();
   };
 
-  const mapsUrl = buildGoogleMapsUrl(
-    shipment.address,
-    shipment.locality,
-    shipment.postalCode
-  );
+  const hasAddress = Boolean(shipment.address.trim());
+  const mapsUrl = hasAddress
+    ? buildGoogleMapsUrl(
+        shipment.address,
+        shipment.locality,
+        shipment.postalCode
+      )
+    : null;
 
   return (
     <div
@@ -175,10 +178,16 @@ export function DeliveryStatusModal({
               id="delivery-modal-title"
               className="mt-1 truncate text-base font-bold text-slate-900"
             >
-              {shipment.address}
+              {shipment.address || 'Sin dirección cargada'}
             </h2>
             <p className="text-xs text-slate-500">
-              {shipment.locality} · CP {shipment.postalCode} · {shipment.recipientName}
+              {[
+                shipment.locality,
+                shipment.postalCode ? `CP ${shipment.postalCode}` : '',
+                shipment.recipientName,
+              ]
+                .filter(Boolean)
+                .join(' · ') || 'Sin datos de destinatario'}
             </p>
           </div>
           <button
@@ -192,25 +201,31 @@ export function DeliveryStatusModal({
         </div>
 
         {/* Acciones rápidas de contacto y mapa */}
-        <div className="flex items-center gap-2 border-b border-slate-100 bg-slate-50 px-5 py-2.5">
-          <a
-            href={mapsUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 transition-colors whitespace-nowrap"
-          >
-            <MapPin className="h-3.5 w-3.5 text-indigo-700" />
-            Abrir en Google Maps
-            <ExternalLink className="h-3 w-3 text-slate-400" />
-          </a>
-          <a
-            href={`tel:${shipment.recipientPhone.replace(/\s+/g, '')}`}
-            className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 transition-colors whitespace-nowrap"
-          >
-            <Phone className="h-3.5 w-3.5 text-slate-600" />
-            {shipment.recipientPhone}
-          </a>
-        </div>
+        {(mapsUrl || shipment.recipientPhone) && (
+          <div className="flex items-center gap-2 border-b border-slate-100 bg-slate-50 px-5 py-2.5">
+            {mapsUrl && (
+              <a
+                href={mapsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 transition-colors whitespace-nowrap"
+              >
+                <MapPin className="h-3.5 w-3.5 text-indigo-700" />
+                Abrir en Google Maps
+                <ExternalLink className="h-3 w-3 text-slate-400" />
+              </a>
+            )}
+            {shipment.recipientPhone && (
+              <a
+                href={`tel:${shipment.recipientPhone.replace(/\s+/g, '')}`}
+                className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 transition-colors whitespace-nowrap"
+              >
+                <Phone className="h-3.5 w-3.5 text-slate-600" />
+                {shipment.recipientPhone}
+              </a>
+            )}
+          </div>
+        )}
 
         {/* Cuerpo scrollable */}
         <form onSubmit={handleSubmit} className="flex flex-1 flex-col overflow-hidden">

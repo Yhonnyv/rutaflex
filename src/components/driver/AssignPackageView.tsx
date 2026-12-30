@@ -1,18 +1,22 @@
 import {
   AlertTriangle,
   CheckCircle2,
+  ExternalLink,
+  KeyRound,
+  Loader2,
   Lock,
   PackageCheck,
   PackagePlus,
   QrCode,
   RefreshCw,
   ScanLine,
+  Sparkles,
   Store as StoreIcon,
   Truck,
   Unlock,
   Warehouse,
 } from 'lucide-react';
-import { FormEvent, useCallback, useMemo, useRef, useState } from 'react';
+import { ChangeEvent, FormEvent, useCallback, useMemo, useRef, useState } from 'react';
 import { SIMULATED_SCAN_POOL } from '../../data/seedData';
 import {
   Driver,
@@ -21,7 +25,14 @@ import {
   ShippingType,
   Store,
 } from '../../types/logistics';
-import { formatTimeOnly, STATUS_STYLES } from '../../utils/formatters';
+import { formatTimeOnly, playScanFeedback, STATUS_STYLES } from '../../utils/formatters';
+import {
+  ExtractedLabelData,
+  extractShippingLabelWithGemini,
+  getSavedGeminiApiKey,
+  imageFileToBase64Jpeg,
+  saveGeminiApiKey,
+} from '../../utils/labelAiReader';
 import { StoreSearchSelect } from '../StoreSearchSelect';
 import { QrCameraScanner, QrCameraTriggerButton } from './QrCameraScanner';
 
@@ -80,6 +91,15 @@ export function AssignPackageView({
   // Estado de cámara QR compatible con iPhone
   const [cameraActive, setCameraActive] = useState(false);
   const simIndexRef = useRef(0);
+
+  // Estado de lectura de etiqueta impresa con IA (Gemini Vision)
+  const [geminiApiKey, setGeminiApiKey] = useState<string>(() => getSavedGeminiApiKey());
+  const [keyDraft, setKeyDraft] = useState<string>(() => getSavedGeminiApiKey());
+  const [showKeyConfig, setShowKeyConfig] = useState<boolean>(false);
+  const [aiReading, setAiReading] = useState<boolean>(false);
+  const [aiError, setAiError] = useState<string>('');
+  const [aiNotice, setAiNotice] = useState<string>('');
+  const [qrNeedsLabelHint, setQrNeedsLabelHint] = useState<string>('');
 
   // Historial de esta sesión de escaneo
   const [sessionEntries, setSessionEntries] = useState<
@@ -142,15 +162,11 @@ export function AssignPackageView({
         autoAssignOnCollect,
         trackingCode: code,
         storeId: storeIdToUse,
-        recipientName:
-          (overrides?.recipientName ?? recipientName).trim() ||
-          'Destinatario a confirmar',
-        recipientPhone:
-          (overrides?.recipientPhone ?? recipientPhone).trim() || '11 5000-0000',
-        address: (overrides?.address ?? address).trim() || 'Dirección a confirmar',
-        locality: (overrides?.locality ?? locality).trim() || 'CABA / AMBA',
-        postalCode:
-          (overrides?.postalCode ?? postalCode).trim().toUpperCase() || 'C1414',
+        recipientName: (overrides?.recipientName ?? recipientName).trim(),
+        recipientPhone: (overrides?.recipientPhone ?? recipientPhone).trim(),
+        address: (overrides?.address ?? address).trim(),
+        locality: (overrides?.locality ?? locality).trim(),
+        postalCode: (overrides?.postalCode ?? postalCode).trim().toUpperCase(),
         shippingType: overrides?.shippingType ?? shippingType,
       });
 
@@ -180,6 +196,9 @@ export function AssignPackageView({
         setMatchedExisting(null);
         setCodeError('');
         setStoreError('');
+        setAiNotice('');
+        setAiError('');
+        setQrNeedsLabelHint('');
 
         // Si NO está fijada la tienda para escaneo en lote, limpiar tienda para exigir selección consciente
         if (!lockStoreForBatch) {
@@ -223,6 +242,7 @@ export function AssignPackageView({
         setLocality(existing.locality);
         setPostalCode(existing.postalCode);
         setShippingType(existing.shippingType);
+        setQrNeedsLabelHint('');
 
         // Si estamos en modo "Asignarme del depósito" y el paquete ya fue colectado con tienda,
         // precargamos su tienda automáticamente (salvo que haya otra tienda fijada en lote)
@@ -240,35 +260,59 @@ export function AssignPackageView({
         setMatchedExisting(null);
       }
 
-      // Flujo ultrarrápido al escanear con la cámara del iPhone:
-      // 1) En modo Colectar con "Asignármelos automáticamente" activado O con tienda fijada en lote:
-      //    si ya hay tienda seleccionada, registra el paquete al instante sin toques extra.
-      // 2) En modo Asignar del depósito con tienda ya seleccionada/detectada y tienda fijada en lote:
-      //    asigna al instante.
+      // Flujo al escanear con la cámara:
+      // - Si el paquete YA existe en sistema (tiene datos reales), se puede auto-registrar en lote.
+      // - Si es NUEVO en modo "Solo colecta (Depósito)" con tienda fijada, se registra el código sin inventar datos.
+      // - Si es NUEVO y va a la Hoja de Ruta, NO inventamos datos: pedimos leer la etiqueta con IA o completar dirección.
       if (fromLiveCamera) {
         if (!effectiveStoreId) {
           setStoreError(
-            `QR leído (${normalized}). Seleccioná obligatoriamente la tienda remitente para confirmar.`
+            `QR leído (${normalized}). Seleccioná la tienda remitente para continuar.`
           );
+          if (!existing) {
+            setQrNeedsLabelHint(
+              `QR leído (${normalized}). El QR de Flex solo trae el ID: tocá "Leer etiqueta (IA)" para sacar foto a la etiqueta y completar dirección y destinatario reales.`
+            );
+          }
           return;
         }
 
+        const isDepotOnlyCollect =
+          operationMode === 'collect' && !autoAssignOnCollect;
+
         const shouldAutoSubmit =
-          (operationMode === 'collect' &&
-            (autoAssignOnCollect || lockStoreForBatch)) ||
-          (operationMode === 'assign' && (lockStoreForBatch || Boolean(existing)));
+          (Boolean(existing) &&
+            ((operationMode === 'collect' &&
+              (autoAssignOnCollect || lockStoreForBatch)) ||
+              operationMode === 'assign')) ||
+          (isDepotOnlyCollect && lockStoreForBatch);
 
         if (shouldAutoSubmit) {
-          executeRegistration(normalized, effectiveStoreId, existing
-            ? {
-                recipientName: existing.recipientName,
-                recipientPhone: existing.recipientPhone,
-                address: existing.address,
-                locality: existing.locality,
-                postalCode: existing.postalCode,
-                shippingType: existing.shippingType,
-              }
-            : undefined);
+          executeRegistration(
+            normalized,
+            effectiveStoreId,
+            existing
+              ? {
+                  recipientName: existing.recipientName,
+                  recipientPhone: existing.recipientPhone,
+                  address: existing.address,
+                  locality: existing.locality,
+                  postalCode: existing.postalCode,
+                  shippingType: existing.shippingType,
+                }
+              : {
+                  recipientName: '',
+                  recipientPhone: '',
+                  address: '',
+                  locality: '',
+                  postalCode: '',
+                  shippingType,
+                }
+          );
+        } else if (!existing) {
+          setQrNeedsLabelHint(
+            `QR leído (${normalized}). Este envío es nuevo y el QR no incluye dirección: tocá "Leer etiqueta (IA)" para extraer los datos reales de la etiqueta impresa.`
+          );
         }
       }
     },
@@ -279,8 +323,153 @@ export function AssignPackageView({
       lockStoreForBatch,
       autoAssignOnCollect,
       executeRegistration,
+      shippingType,
     ]
   );
+
+  const applyExtractedLabelData = useCallback(
+    (data: ExtractedLabelData) => {
+      // Si ya teníamos un código leído por QR, lo conservamos salvo que esté vacío
+      if (!trackingCode.trim() && data.trackingCode) {
+        const existing = shipments.find(
+          (s) => s.trackingCode.toUpperCase() === data.trackingCode.toUpperCase()
+        );
+        setTrackingCode(data.trackingCode);
+        setMatchedExisting(existing ?? null);
+        setCodeError('');
+      }
+
+      if (data.recipientName) setRecipientName(data.recipientName);
+      if (data.recipientPhone) setRecipientPhone(data.recipientPhone);
+
+      if (data.address) {
+        const fullAddress =
+          data.notes && !data.address.toLowerCase().includes(data.notes.toLowerCase())
+            ? `${data.address} (${data.notes})`
+            : data.address;
+        setAddress(fullAddress);
+      }
+      if (data.locality) setLocality(data.locality);
+      if (data.postalCode) setPostalCode(data.postalCode);
+      if (data.shippingType) setShippingType(data.shippingType);
+
+      // Si el remitente impreso coincide con alguna tienda activa y no hay tienda seleccionada/fijada, preseleccionarla
+      let matchedStoreName = '';
+      if (data.senderName && !selectedStoreId && !lockStoreForBatch) {
+        const senderLower = data.senderName.toLowerCase();
+        const foundStore = stores.find(
+          (st) =>
+            st.active &&
+            (st.name.toLowerCase().includes(senderLower) ||
+              senderLower.includes(st.name.toLowerCase()))
+        );
+        if (foundStore) {
+          setSelectedStoreId(foundStore.id);
+          setStoreError('');
+          matchedStoreName = foundStore.name;
+        }
+      }
+
+      const extractedParts = [
+        data.trackingCode && `ID ${data.trackingCode}`,
+        data.address && data.address,
+        data.locality && data.locality,
+        data.recipientName && data.recipientName,
+      ].filter(Boolean);
+
+      setQrNeedsLabelHint('');
+      setAiError('');
+      playScanFeedback();
+
+      if (extractedParts.length === 0) {
+        setAiError(
+          'La IA no pudo leer texto claro en la foto. Acercá la cámara a la etiqueta con buena luz e intentá de nuevo.'
+        );
+        setAiNotice('');
+      } else {
+        setAiNotice(
+          `Etiqueta leída con IA${matchedStoreName ? ` · Tienda detectada: ${matchedStoreName}` : ''}. Revisá los datos reales abajo y confirmá.`
+        );
+      }
+    },
+    [trackingCode, shipments, selectedStoreId, lockStoreForBatch, stores]
+  );
+
+  const runGeminiExtraction = useCallback(
+    async (base64: string, mimeType: string) => {
+      const activeKey = geminiApiKey.trim();
+      if (!activeKey) {
+        setShowKeyConfig(true);
+        setAiError(
+          'Pegá tu API Key gratuita de Google Gemini abajo (se guarda solo en este teléfono) y volvé a sacar la foto.'
+        );
+        return;
+      }
+
+      setAiReading(true);
+      setAiError('');
+      setAiNotice('');
+      try {
+        const extracted = await extractShippingLabelWithGemini(
+          base64,
+          mimeType,
+          activeKey
+        );
+        applyExtractedLabelData(extracted);
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'No se pudo leer la etiqueta con IA.';
+        setAiError(msg);
+        if (msg.toLowerCase().includes('api key')) {
+          setShowKeyConfig(true);
+        }
+      } finally {
+        setAiReading(false);
+      }
+    },
+    [geminiApiKey, applyExtractedLabelData]
+  );
+
+  const handleReadLabelFromPhoto = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    if (!geminiApiKey.trim()) {
+      setShowKeyConfig(true);
+      setAiError(
+        'Primero guardá tu API Key gratuita de Google Gemini para leer etiquetas impresas con IA.'
+      );
+      return;
+    }
+
+    setAiReading(true);
+    setAiError('');
+    try {
+      const { base64, mimeType } = await imageFileToBase64Jpeg(file);
+      await runGeminiExtraction(base64, mimeType);
+    } catch (err) {
+      setAiError(
+        err instanceof Error ? err.message : 'No se pudo procesar la foto de la etiqueta.'
+      );
+      setAiReading(false);
+    }
+  };
+
+  const handleSaveGeminiKey = () => {
+    const clean = keyDraft.trim();
+    saveGeminiApiKey(clean);
+    setGeminiApiKey(clean);
+    setAiError('');
+    if (clean) {
+      setShowKeyConfig(false);
+      setAiNotice('API Key de Gemini guardada en este dispositivo. Ya podés usar "Leer etiqueta (IA)".');
+    } else {
+      setAiNotice('');
+    }
+  };
 
   const handleSimulateQrScan = () => {
     setCodeError('');
@@ -589,36 +778,126 @@ export function AssignPackageView({
             )}
           </div>
 
-          {/* PASO 2: ESCANEO QR COMPATIBLE CON IPHONE / ANDROID */}
+          {/* PASO 2: ESCANEO QR + LECTURA DE ETIQUETA CON IA */}
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-bold tracking-wide text-slate-700">
-                2. Escaneo QR / Código de barras
+                2. Escaneo QR y lectura de etiqueta real
               </span>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <QrCameraTriggerButton
                   active={cameraActive}
                   onToggle={() => setCameraActive((prev) => !prev)}
                 />
+                <label
+                  className={`inline-flex min-h-[42px] cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition-colors whitespace-nowrap ${
+                    aiReading
+                      ? 'border-indigo-300 bg-indigo-100 text-indigo-800 pointer-events-none'
+                      : 'border-indigo-700 bg-indigo-700 text-white hover:bg-indigo-800'
+                  }`}
+                >
+                  {aiReading ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-4 w-4" />
+                  )}
+                  {aiReading ? 'Leyendo etiqueta...' : 'Leer etiqueta (IA)'}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    onChange={handleReadLabelFromPhoto}
+                    className="sr-only"
+                    disabled={aiReading}
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setShowKeyConfig((prev) => !prev)}
+                  title="Configurar API Key de Gemini"
+                  className={`inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    geminiApiKey
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                      : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                  }`}
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
+                  {geminiApiKey ? 'IA lista' : 'Configurar IA'}
+                </button>
                 <button
                   type="button"
                   onClick={handleSimulateQrScan}
-                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-indigo-50 border border-indigo-200 px-3 py-2 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 transition-colors whitespace-nowrap"
+                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-slate-100 border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-200 transition-colors whitespace-nowrap"
                 >
                   <QrCode className="h-4 w-4" />
-                  Simular QR
+                  Demo
                 </button>
               </div>
             </div>
+
+            {/* Panel liviano para guardar la API Key de Gemini SOLO en el dispositivo */}
+            {(showKeyConfig || !geminiApiKey) && (
+              <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-bold text-indigo-950 flex items-center gap-1.5">
+                    <Sparkles className="h-3.5 w-3.5 text-indigo-700" />
+                    Lectura real de etiquetas con Google Gemini (gratis)
+                  </p>
+                  <a
+                    href="https://aistudio.google.com/apikey"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-700 underline hover:text-indigo-900"
+                  >
+                    Obtener API Key gratis
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                </div>
+                <p className="text-[11px] text-slate-700 leading-relaxed">
+                  El QR de Mercado Libre Flex solo trae el ID del envío. Con tu API Key de Gemini (guardada solo en este teléfono), al sacar foto a la etiqueta impresa se completan dirección, CP y destinatario reales automáticamente.
+                </p>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <input
+                    type="password"
+                    value={keyDraft}
+                    onChange={(e) => setKeyDraft(e.target.value)}
+                    placeholder="Pegá acá tu API Key (empieza con AIza...)"
+                    className="min-h-[40px] flex-1 rounded-lg border border-indigo-200 bg-white px-3 font-mono text-xs text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none"
+                  />
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleSaveGeminiKey}
+                      className="min-h-[40px] rounded-lg bg-indigo-700 px-3.5 text-xs font-bold text-white hover:bg-indigo-800 whitespace-nowrap"
+                    >
+                      Guardar clave
+                    </button>
+                    {geminiApiKey && (
+                      <button
+                        type="button"
+                        onClick={() => setShowKeyConfig(false)}
+                        className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        Ocultar
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
 
             <QrCameraScanner
               active={cameraActive}
               continuous={continuousScanEnabled}
               onDetected={(code) => loadCodeIntoForm(code, true)}
               onClose={() => setCameraActive(false)}
+              onCaptureLabelFrame={({ base64, mimeType }) => {
+                void runGeminiExtraction(base64, mimeType);
+              }}
+              aiDecoding={aiReading}
               statusHint={
                 !selectedStoreId
-                  ? 'Escaneá el QR y luego elegí la tienda obligatoria'
+                  ? 'Escaneá el QR o capturá la etiqueta completa con IA'
                   : operationMode === 'collect'
                     ? autoAssignOnCollect
                       ? `Colecta + Autoasignación (${selectedStore?.name})`
@@ -626,6 +905,30 @@ export function AssignPackageView({
                     : `Asignando a tu ruta (${selectedStore?.name})`
               }
             />
+
+            {aiNotice && (
+              <div className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-900">
+                <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-emerald-600" />
+                <span>{aiNotice}</span>
+              </div>
+            )}
+
+            {qrNeedsLabelHint && (
+              <div className="flex items-start gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2.5 text-xs font-semibold text-indigo-900">
+                <Sparkles className="h-4 w-4 shrink-0 mt-0.5 text-indigo-600" />
+                <span>{qrNeedsLabelHint}</span>
+              </div>
+            )}
+
+            {aiError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-900"
+              >
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600" />
+                <span>{aiError}</span>
+              </div>
+            )}
 
             <div>
               <label htmlFor="tracking-input" className="sr-only">
@@ -662,7 +965,7 @@ export function AssignPackageView({
           {/* PASO 3: DATOS DEL ENVÍO */}
           <div className="space-y-3 border-t border-slate-100 pt-4">
             <span className="block text-xs font-bold tracking-wide text-slate-700">
-              3. Datos del destinatario y entrega (opcional si ya existe en sistema)
+              3. Datos reales del destinatario y entrega (completados por IA o manual)
             </span>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -835,7 +1138,8 @@ export function AssignPackageView({
                           </span>
                         </div>
                         <p className="mt-0.5 truncate text-xs text-slate-600">
-                          {item.address} · {item.locality}
+                          {[item.address, item.locality].filter(Boolean).join(' · ') ||
+                            'Sin dirección cargada (solo colecta QR)'}
                         </p>
                         <p className="text-[11px] text-slate-500">
                           Tienda: <strong className="text-slate-700">{store?.name ?? 'Sin tienda'}</strong>
