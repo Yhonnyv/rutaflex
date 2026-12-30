@@ -4,6 +4,8 @@
  */
 
 import {
+  Cloud,
+  CloudOff,
   RotateCcw,
   ShieldCheck,
   Truck,
@@ -17,7 +19,18 @@ import { StoreFormValues } from './components/admin/StoresManager';
 import { ScanPackagePayload } from './components/driver/AssignPackageView';
 import { DriverView } from './components/driver/DriverView';
 import { ToastContainer } from './components/ToastContainer';
-import { createSeedData, SAMPLE_EXCEL_BATCH } from './data/seedData';
+import { createSeedData } from './data/seedData';
+import {
+  fetchCloudState,
+  insertCloudSettlement,
+  isCloudEnabled,
+  replaceAllCloudState,
+  seedCloudIfEmpty,
+  subscribeCloudChanges,
+  upsertCloudShipment,
+  upsertCloudShipments,
+  upsertCloudStore,
+} from './services/logisticsSync';
 import {
   DeliveryProof,
   LogisticsState,
@@ -61,8 +74,48 @@ export default function App() {
   );
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [resetModalOpen, setResetModalOpen] = useState(false);
+  const [cloudSynced, setCloudSynced] = useState(false);
 
-  // Persistencia automática en localStorage
+  // Carga inicial y suscripción en tiempo real a Supabase (si está configurado)
+  useEffect(() => {
+    if (!isCloudEnabled) return;
+    let active = true;
+
+    const syncFromCloud = async (seedIfNeeded = false) => {
+      const remote = await fetchCloudState();
+      if (!active || !remote) return;
+
+      if (seedIfNeeded && remote.drivers.length === 0 && remote.stores.length === 0) {
+        const seed = createSeedData();
+        await seedCloudIfEmpty(seed);
+        if (!active) return;
+        setState(seed);
+        setActiveDriverId((prev) =>
+          seed.drivers.some((d) => d.id === prev) ? prev : seed.drivers[0]?.id ?? 'drv-martin'
+        );
+      } else if (remote.drivers.length > 0) {
+        setState(remote);
+        setActiveDriverId((prev) =>
+          remote.drivers.some((d) => d.id === prev)
+            ? prev
+            : remote.drivers[0]?.id ?? 'drv-martin'
+        );
+      }
+      setCloudSynced(true);
+    };
+
+    void syncFromCloud(true);
+    const unsubscribe = subscribeCloudChanges(() => {
+      void syncFromCloud(false);
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
+  // Persistencia automática en localStorage (respaldo offline / modo local)
   useEffect(() => {
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
@@ -209,6 +262,8 @@ export default function App() {
         }));
       }
 
+      void upsertCloudShipment(updatedShipment);
+
       if (payload.mode === 'collect' && !payload.autoAssignOnCollect) {
         pushToast(
           'info',
@@ -253,29 +308,30 @@ export default function App() {
         noteParts.push(proof.notes);
       }
 
+      const updatedShipment: Shipment = {
+        ...target,
+        status,
+        proof: proof ?? target.proof,
+        history: [
+          ...target.history,
+          {
+            id: createId('hist'),
+            timestamp: now,
+            action: `Estado actualizado a ${status}`,
+            status,
+            actor: activeDriver.name,
+            note: noteParts.join(' · ') || undefined,
+          },
+        ],
+      };
+
       setState((prev) => ({
         ...prev,
         shipments: prev.shipments.map((s) =>
-          s.id !== shipmentId
-            ? s
-            : {
-                ...s,
-                status,
-                proof: proof ?? s.proof,
-                history: [
-                  ...s.history,
-                  {
-                    id: createId('hist'),
-                    timestamp: now,
-                    action: `Estado actualizado a ${status}`,
-                    status,
-                    actor: activeDriver.name,
-                    note: noteParts.join(' · ') || undefined,
-                  },
-                ],
-              }
+          s.id !== shipmentId ? s : updatedShipment
         ),
       }));
+      void upsertCloudShipment(updatedShipment);
 
       pushToast(
         status === 'Entregado' ? 'success' : 'info',
@@ -292,30 +348,31 @@ export default function App() {
       const target = state.shipments.find((s) => s.id === shipmentId);
       if (!target) return;
 
+      const updatedShipment: Shipment = {
+        ...target,
+        driverId: null,
+        assignedAt: null,
+        status: 'Sin asignar',
+        routeOrder: 99,
+        history: [
+          ...target.history,
+          {
+            id: createId('hist'),
+            timestamp: now,
+            action: `Desasignado por ${activeDriver.name} (escaneo erróneo)`,
+            status: 'Sin asignar',
+            actor: activeDriver.name,
+          },
+        ],
+      };
+
       setState((prev) => ({
         ...prev,
         shipments: prev.shipments.map((s) =>
-          s.id !== shipmentId
-            ? s
-            : {
-                ...s,
-                driverId: null,
-                assignedAt: null,
-                status: 'Sin asignar',
-                routeOrder: 99,
-                history: [
-                  ...s.history,
-                  {
-                    id: createId('hist'),
-                    timestamp: now,
-                    action: `Desasignado por ${activeDriver.name} (escaneo erróneo)`,
-                    status: 'Sin asignar',
-                    actor: activeDriver.name,
-                  },
-                ],
-              }
+          s.id !== shipmentId ? s : updatedShipment
         ),
       }));
+      void upsertCloudShipment(updatedShipment);
 
       pushToast(
         'warning',
@@ -329,14 +386,19 @@ export default function App() {
   const handleReorderRoute = useCallback(
     (driverId: string, orderedShipmentIds: string[]) => {
       const orderMap = new Map(orderedShipmentIds.map((id, idx) => [id, idx + 1]));
-      setState((prev) => ({
-        ...prev,
-        shipments: prev.shipments.map((s) =>
-          s.driverId === driverId && orderMap.has(s.id)
-            ? { ...s, routeOrder: orderMap.get(s.id)! }
-            : s
-        ),
-      }));
+      setState((prev) => {
+        const updatedList: Shipment[] = [];
+        const nextShipments = prev.shipments.map((s) => {
+          if (s.driverId === driverId && orderMap.has(s.id)) {
+            const next = { ...s, routeOrder: orderMap.get(s.id)! };
+            updatedList.push(next);
+            return next;
+          }
+          return s;
+        });
+        void upsertCloudShipments(updatedList);
+        return { ...prev, shipments: nextShipments };
+      });
     },
     []
   );
@@ -380,6 +442,7 @@ export default function App() {
         ...prev,
         stores: [newStore, ...prev.stores],
       }));
+      void upsertCloudStore(newStore);
       pushToast(
         'success',
         `Tienda "${newStore.name}" creada`,
@@ -393,9 +456,12 @@ export default function App() {
     (storeId: string, values: StoreFormValues) => {
       setState((prev) => ({
         ...prev,
-        stores: prev.stores.map((st) =>
-          st.id === storeId ? { ...st, ...values } : st
-        ),
+        stores: prev.stores.map((st) => {
+          if (st.id !== storeId) return st;
+          const updated = { ...st, ...values };
+          void upsertCloudStore(updated);
+          return updated;
+        }),
       }));
       pushToast('success', `Tienda "${values.name}" actualizada`);
     },
@@ -407,12 +473,12 @@ export default function App() {
       const target = state.stores.find((s) => s.id === storeId);
       if (!target) return;
       const nextActive = !target.active;
+      const updated = { ...target, active: nextActive };
       setState((prev) => ({
         ...prev,
-        stores: prev.stores.map((s) =>
-          s.id === storeId ? { ...s, active: nextActive } : s
-        ),
+        stores: prev.stores.map((s) => (s.id === storeId ? updated : s)),
       }));
+      void upsertCloudStore(updated);
       pushToast(
         'info',
         `${target.name}: ${nextActive ? 'Activada' : 'Pausada'}`,
@@ -479,6 +545,7 @@ export default function App() {
         ...prev,
         shipments: [newShipment, ...prev.shipments],
       }));
+      void upsertCloudShipment(newShipment);
 
       pushToast(
         'success',
@@ -489,58 +556,6 @@ export default function App() {
     },
     [state.shipments, state.stores, state.drivers, pushToast]
   );
-
-  const handleImportSampleBatch = useCallback(() => {
-    const now = new Date().toISOString();
-    const today = getTodayISO();
-    const activeStores = state.stores.filter((s) => s.active);
-    const fallbackStore = activeStores[0] ?? state.stores[0];
-    if (!fallbackStore) return;
-
-    const created: Shipment[] = SAMPLE_EXCEL_BATCH.map((item, idx) => {
-      const store = activeStores[item.storeIndex % activeStores.length] ?? fallbackStore;
-      const num = Math.floor(100000 + Math.random() * 899999);
-      return {
-        id: createId(`imp${idx}`),
-        trackingCode: `${item.trackingCodePrefix}-${num}`,
-        storeId: store.id,
-        driverId: null,
-        assignedAt: null,
-        createdAt: now,
-        scheduledDate: today,
-        recipientName: item.recipientName,
-        recipientPhone: item.recipientPhone,
-        address: item.address,
-        locality: item.locality,
-        postalCode: item.postalCode,
-        shippingType: item.shippingType,
-        status: 'Sin asignar',
-        routeOrder: 99,
-        history: [
-          {
-            id: createId('hist'),
-            timestamp: now,
-            action: `Importado desde lote Excel (Tienda: ${store.name})`,
-            status: 'Sin asignar',
-            actor: 'Torre de Control',
-          },
-        ],
-        storeSettled: false,
-        driverSettled: false,
-      };
-    });
-
-    setState((prev) => ({
-      ...prev,
-      shipments: [...created, ...prev.shipments],
-    }));
-
-    pushToast(
-      'success',
-      `${created.length} paquetes importados desde lote Excel`,
-      'Quedaron en estado Sin asignar listos para colecta o asignación.'
-    );
-  }, [state.stores, pushToast]);
 
   const handleReassignDriver = useCallback(
     (shipmentId: string, newDriverId: string | null) => {
@@ -562,32 +577,33 @@ export default function App() {
             ? 'Asignado'
             : 'Sin asignar';
 
+      const updatedShipment: Shipment = {
+        ...target,
+        driverId: newDriverId,
+        assignedAt: newDriver ? now : null,
+        status: nextStatus,
+        routeOrder: nextOrder,
+        history: [
+          ...target.history,
+          {
+            id: createId('hist'),
+            timestamp: now,
+            action: newDriver
+              ? `Reasignado a ${newDriver.name} desde Administración`
+              : 'Chofer quitado desde Administración',
+            status: nextStatus,
+            actor: 'Torre de Control',
+          },
+        ],
+      };
+
       setState((prev) => ({
         ...prev,
         shipments: prev.shipments.map((s) =>
-          s.id !== shipmentId
-            ? s
-            : {
-                ...s,
-                driverId: newDriverId,
-                assignedAt: newDriver ? now : null,
-                status: nextStatus,
-                routeOrder: nextOrder,
-                history: [
-                  ...s.history,
-                  {
-                    id: createId('hist'),
-                    timestamp: now,
-                    action: newDriver
-                      ? `Reasignado a ${newDriver.name} desde Administración`
-                      : 'Chofer quitado desde Administración',
-                    status: nextStatus,
-                    actor: 'Torre de Control',
-                  },
-                ],
-              }
+          s.id !== shipmentId ? s : updatedShipment
         ),
       }));
+      void upsertCloudShipment(updatedShipment);
 
       pushToast(
         'info',
@@ -623,6 +639,11 @@ export default function App() {
       };
 
       const idSet = new Set(record.shipmentIds);
+      const updatedShipments = pending.map((s) => ({
+        ...s,
+        storeSettled: true,
+        storeSettlementId: settlementId,
+      }));
 
       setState((prev) => ({
         ...prev,
@@ -633,6 +654,8 @@ export default function App() {
         ),
         settlements: [record, ...prev.settlements],
       }));
+      void upsertCloudShipments(updatedShipments);
+      void insertCloudSettlement(record);
 
       pushToast(
         'success',
@@ -668,6 +691,11 @@ export default function App() {
       };
 
       const idSet = new Set(record.shipmentIds);
+      const updatedShipments = pending.map((s) => ({
+        ...s,
+        driverSettled: true,
+        driverSettlementId: settlementId,
+      }));
 
       setState((prev) => ({
         ...prev,
@@ -678,6 +706,8 @@ export default function App() {
         ),
         settlements: [record, ...prev.settlements],
       }));
+      void upsertCloudShipments(updatedShipments);
+      void insertCloudSettlement(record);
 
       pushToast(
         'success',
@@ -693,6 +723,7 @@ export default function App() {
     setState(fresh);
     setActiveDriverId(fresh.drivers[0].id);
     setResetModalOpen(false);
+    void replaceAllCloudState(fresh);
     pushToast(
       'info',
       'Datos de prueba restaurados',
@@ -729,6 +760,32 @@ export default function App() {
             </svg>
             <span className="text-base font-extrabold tracking-tight text-white whitespace-nowrap">
               RutaFlex
+            </span>
+            <span
+              title={
+                isCloudEnabled
+                  ? cloudSynced
+                    ? 'Sincronizado en tiempo real con Supabase'
+                    : 'Conectando con Supabase...'
+                  : 'Almacenamiento local (sin Supabase configurado)'
+              }
+              className={`hidden sm:inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                isCloudEnabled && cloudSynced
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                  : 'border-slate-700 bg-slate-900 text-slate-400'
+              }`}
+            >
+              {isCloudEnabled && cloudSynced ? (
+                <>
+                  <Cloud className="h-3 w-3" />
+                  Nube
+                </>
+              ) : (
+                <>
+                  <CloudOff className="h-3 w-3" />
+                  Local
+                </>
+              )}
             </span>
           </div>
 
@@ -825,7 +882,6 @@ export default function App() {
           onUpdateStore={handleUpdateStore}
           onToggleStoreActive={handleToggleStoreActive}
           onCreateShipment={handleCreateShipment}
-          onImportSampleBatch={handleImportSampleBatch}
           onReassignDriver={handleReassignDriver}
           onSettleStore={handleSettleStore}
           onSettleDriver={handleSettleDriver}

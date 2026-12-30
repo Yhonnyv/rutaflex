@@ -1,8 +1,6 @@
 import {
   AlertTriangle,
   CheckCircle2,
-  ExternalLink,
-  KeyRound,
   Loader2,
   Lock,
   PackageCheck,
@@ -28,10 +26,8 @@ import {
 import { formatTimeOnly, playScanFeedback, STATUS_STYLES } from '../../utils/formatters';
 import {
   ExtractedLabelData,
-  extractShippingLabelWithGemini,
-  getSavedGeminiApiKey,
+  extractShippingLabelWithServer,
   imageFileToBase64Jpeg,
-  saveGeminiApiKey,
 } from '../../utils/labelAiReader';
 import { StoreSearchSelect } from '../StoreSearchSelect';
 import { QrCameraScanner, QrCameraTriggerButton } from './QrCameraScanner';
@@ -92,10 +88,7 @@ export function AssignPackageView({
   const [cameraActive, setCameraActive] = useState(false);
   const simIndexRef = useRef(0);
 
-  // Estado de lectura de etiqueta impresa con IA (Gemini Vision)
-  const [geminiApiKey, setGeminiApiKey] = useState<string>(() => getSavedGeminiApiKey());
-  const [keyDraft, setKeyDraft] = useState<string>(() => getSavedGeminiApiKey());
-  const [showKeyConfig, setShowKeyConfig] = useState<boolean>(false);
+  // Estado de lectura de etiqueta impresa con IA (vía backend privado /api/read-label)
   const [aiReading, setAiReading] = useState<boolean>(false);
   const [aiError, setAiError] = useState<string>('');
   const [aiNotice, setAiNotice] = useState<string>('');
@@ -397,24 +390,11 @@ export function AssignPackageView({
 
   const runGeminiExtraction = useCallback(
     async (base64: string, mimeType: string) => {
-      const activeKey = geminiApiKey.trim();
-      if (!activeKey) {
-        setShowKeyConfig(true);
-        setAiError(
-          'Pegá tu API Key gratuita de Google Gemini abajo (se guarda solo en este teléfono) y volvé a sacar la foto.'
-        );
-        return;
-      }
-
       setAiReading(true);
       setAiError('');
       setAiNotice('');
       try {
-        const extracted = await extractShippingLabelWithGemini(
-          base64,
-          mimeType,
-          activeKey
-        );
+        const extracted = await extractShippingLabelWithServer(base64, mimeType);
         applyExtractedLabelData(extracted);
       } catch (err) {
         const msg =
@@ -422,28 +402,17 @@ export function AssignPackageView({
             ? err.message
             : 'No se pudo leer la etiqueta con IA.';
         setAiError(msg);
-        if (msg.toLowerCase().includes('api key')) {
-          setShowKeyConfig(true);
-        }
       } finally {
         setAiReading(false);
       }
     },
-    [geminiApiKey, applyExtractedLabelData]
+    [applyExtractedLabelData]
   );
 
   const handleReadLabelFromPhoto = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-
-    if (!geminiApiKey.trim()) {
-      setShowKeyConfig(true);
-      setAiError(
-        'Primero guardá tu API Key gratuita de Google Gemini para leer etiquetas impresas con IA.'
-      );
-      return;
-    }
 
     setAiReading(true);
     setAiError('');
@@ -455,19 +424,6 @@ export function AssignPackageView({
         err instanceof Error ? err.message : 'No se pudo procesar la foto de la etiqueta.'
       );
       setAiReading(false);
-    }
-  };
-
-  const handleSaveGeminiKey = () => {
-    const clean = keyDraft.trim();
-    saveGeminiApiKey(clean);
-    setGeminiApiKey(clean);
-    setAiError('');
-    if (clean) {
-      setShowKeyConfig(false);
-      setAiNotice('API Key de Gemini guardada en este dispositivo. Ya podés usar "Leer etiqueta (IA)".');
-    } else {
-      setAiNotice('');
     }
   };
 
@@ -813,19 +769,6 @@ export function AssignPackageView({
                 </label>
                 <button
                   type="button"
-                  onClick={() => setShowKeyConfig((prev) => !prev)}
-                  title="Configurar API Key de Gemini"
-                  className={`inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-                    geminiApiKey
-                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                      : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
-                  }`}
-                >
-                  <KeyRound className="h-3.5 w-3.5" />
-                  {geminiApiKey ? 'IA lista' : 'Configurar IA'}
-                </button>
-                <button
-                  type="button"
                   onClick={handleSimulateQrScan}
                   className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-slate-100 border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-200 transition-colors whitespace-nowrap"
                 >
@@ -834,57 +777,6 @@ export function AssignPackageView({
                 </button>
               </div>
             </div>
-
-            {/* Panel liviano para guardar la API Key de Gemini SOLO en el dispositivo */}
-            {(showKeyConfig || !geminiApiKey) && (
-              <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-xs font-bold text-indigo-950 flex items-center gap-1.5">
-                    <Sparkles className="h-3.5 w-3.5 text-indigo-700" />
-                    Lectura real de etiquetas con Google Gemini (gratis)
-                  </p>
-                  <a
-                    href="https://aistudio.google.com/apikey"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-700 underline hover:text-indigo-900"
-                  >
-                    Obtener API Key gratis
-                    <ExternalLink className="h-3 w-3" />
-                  </a>
-                </div>
-                <p className="text-[11px] text-slate-700 leading-relaxed">
-                  El QR de Mercado Libre Flex solo trae el ID del envío. Con tu API Key de Gemini (guardada solo en este teléfono), al sacar foto a la etiqueta impresa se completan dirección, CP y destinatario reales automáticamente.
-                </p>
-                <div className="flex flex-col gap-2 sm:flex-row">
-                  <input
-                    type="password"
-                    value={keyDraft}
-                    onChange={(e) => setKeyDraft(e.target.value)}
-                    placeholder="Pegá acá tu API Key (empieza con AIza...)"
-                    className="min-h-[40px] flex-1 rounded-lg border border-indigo-200 bg-white px-3 font-mono text-xs text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none"
-                  />
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={handleSaveGeminiKey}
-                      className="min-h-[40px] rounded-lg bg-indigo-700 px-3.5 text-xs font-bold text-white hover:bg-indigo-800 whitespace-nowrap"
-                    >
-                      Guardar clave
-                    </button>
-                    {geminiApiKey && (
-                      <button
-                        type="button"
-                        onClick={() => setShowKeyConfig(false)}
-                        className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                      >
-                        Ocultar
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-            )}
 
             <QrCameraScanner
               active={cameraActive}

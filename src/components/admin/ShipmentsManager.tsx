@@ -4,7 +4,6 @@ import {
   Clock,
   ExternalLink,
   Eye,
-  FileSpreadsheet,
   Image as ImageIcon,
   MapPin,
   Plus,
@@ -49,7 +48,6 @@ interface ShipmentsManagerProps {
   drivers: Driver[];
   shipments: Shipment[];
   onCreateShipment: (values: CreateShipmentValues) => { ok: boolean; error?: string };
-  onImportSampleBatch: () => void;
   onReassignDriver: (shipmentId: string, newDriverId: string | null) => void;
 }
 
@@ -69,7 +67,6 @@ export function ShipmentsManager({
   drivers,
   shipments,
   onCreateShipment,
-  onImportSampleBatch,
   onReassignDriver,
 }: ShipmentsManagerProps) {
   const [search, setSearch] = useState('');
@@ -213,21 +210,13 @@ export function ShipmentsManager({
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="text-xs font-semibold text-slate-500">
-            Monitoreo, reasignaciones, carga masiva e historial fotográfico
+            Monitoreo, reasignaciones e historial fotográfico
           </p>
           <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">
             Gestión de Envíos
           </h1>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={onImportSampleBatch}
-            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 text-xs font-bold text-slate-800 hover:bg-slate-50 transition-colors whitespace-nowrap"
-          >
-            <FileSpreadsheet className="h-4 w-4 text-emerald-700" />
-            Importar lote ejemplo (Excel)
-          </button>
           <button
             type="button"
             onClick={openCreateModal}

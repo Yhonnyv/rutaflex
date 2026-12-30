@@ -27,7 +27,6 @@ interface AdminViewProps {
   onUpdateStore: (storeId: string, values: StoreFormValues) => void;
   onToggleStoreActive: (storeId: string) => void;
   onCreateShipment: (values: CreateShipmentValues) => { ok: boolean; error?: string };
-  onImportSampleBatch: () => void;
   onReassignDriver: (shipmentId: string, newDriverId: string | null) => void;
   onSettleStore: (storeId: string) => void;
   onSettleDriver: (driverId: string) => void;
@@ -42,7 +41,6 @@ export function AdminView({
   onUpdateStore,
   onToggleStoreActive,
   onCreateShipment,
-  onImportSampleBatch,
   onReassignDriver,
   onSettleStore,
   onSettleDriver,
@@ -155,7 +153,6 @@ export function AdminView({
             drivers={drivers}
             shipments={shipments}
             onCreateShipment={onCreateShipment}
-            onImportSampleBatch={onImportSampleBatch}
             onReassignDriver={onReassignDriver}
           />
         )}
